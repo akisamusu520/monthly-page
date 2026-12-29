@@ -17,6 +17,7 @@ input[type=text]{width:100%;font:18px ui-monospace,Consolas,monospace;padding:12
 button{min-height:44px;padding:8px 18px;font:600 16px system-ui,sans-serif;border:1px solid #1f5c46;border-radius:8px;background:#fff;color:#1f5c46;cursor:pointer}
 #make{background:#1f5c46;color:#fff}
 button:disabled{opacity:.6}
+[hidden]{display:none!important}
 #msg{white-space:pre-line;font-weight:600}
 </style>
 </head>
@@ -24,21 +25,38 @@ button:disabled{opacity:.6}
 <main>
 <h1>画像の暗号化(自分用)</h1>
 <p>処理はこの端末の中だけで行います。画像はどこにも送信されません。</p>
+<section id="setup" hidden>
+<h2>最初の設定(1回だけ)</h2>
+<p>すでに設定した人は押さず、保存した「自分用リンク」から開いてください。作り直すと、相手のリンクは使えなくなります。</p>
+<button id="gen" type="button">専用リンクを作る</button>
+</section>
+<section id="work" hidden>
 <h2>1. 画像を選ぶ(複数可)</h2>
 <input id="files" type="file" accept="image/*" multiple aria-label="画像">
-<h2>2. パスワード</h2>
-<input id="pw" type="text" autocomplete="off" spellcheck="false" aria-label="パスワード">
-<button id="gen" type="button">新しく作る</button>
-<p>毎月、同じパスワードを貼り付けてください。「新しく作る」は最初の1回と、パスワードを変えるときだけ使います。ハイフンは入れても入れなくても開けます。</p>
+<h2>2. 4桁の番号</h2>
+<input id="pw" type="text" inputmode="numeric" maxlength="4" autocomplete="off" aria-label="4桁の番号">
+<p>毎月、同じ番号を入れてください。番号は電話で相手に伝えます。</p>
 <h2>3. 暗号化する</h2>
 <button id="make" type="button">data.enc を作る</button>
 <p id="msg" role="status"></p>
+<h2>リンク(最初に1回だけ使う)</h2>
+<p>相手に送るリンク</p>
+<input id="to" type="text" readonly aria-label="相手に送るリンク">
+<button id="copyTo" type="button">相手用をコピー</button>
+<p>自分用リンク(毎月ここから開く。相手には送らない)</p>
+<input id="me" type="text" readonly aria-label="自分用リンク">
+<button id="copyMe" type="button">自分用をコピー</button>
+</section>
 </main>
 <script>
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 let shrunk = false, redrawn = false;
 const $ = id => document.getElementById(id);
 const normalize = s => s.normalize('NFKC').replace(/[\s\-‐‑–—ーｰ−]/g, '').toLowerCase();
+
+const linkKey = () => { const m = /^#k=([a-z0-9-]+)$/.exec(location.hash), k = m ? normalize(m[1]) : ''; return k.length === 20 ? k : ''; };
+const pin = () => { const p = $('pw').value.normalize('NFKC').trim(); return /^[0-9]{4}$/.test(p) ? p : ''; };
+window.onhashchange = () => location.reload();
 
 function newPassword() {
   const abc = 'abcdefghjkmnpqrstuvwxyz23456789', out = [];
@@ -48,7 +66,15 @@ function newPassword() {
   }
   return out.join('').match(/.{4}/g).join('-');
 }
-$('gen').onclick = () => { $('pw').value = newPassword(); };
+$('gen').onclick = () => { location.hash = 'k=' + newPassword(); };
+$('setup').hidden = !!linkKey();
+$('work').hidden = !linkKey();
+$('me').value = location.href;
+$('to').value = new URL('./', location.href).href + location.hash;
+for (const [b, i] of [['copyTo', 'to'], ['copyMe', 'me']]) $(b).onclick = async () => {
+  try { await navigator.clipboard.writeText($(i).value); $(b).textContent = 'コピーしました'; }
+  catch { $(i).select(); }
+};
 
 const ascii = (b, at, n) => String.fromCharCode(...b.subarray(at, at + n));
 
@@ -147,9 +173,9 @@ async function encrypt(items, password) {
 }
 
 $('make').onclick = async () => {
-  const files = [...$('files').files], pw = $('pw').value;
+  const files = [...$('files').files], pw = linkKey() + pin();
   if (!files.length) { $('msg').textContent = '画像を選んでください。'; return; }
-  if (normalize(pw).length < 20) { $('msg').textContent = 'パスワードを入れてください(20文字以上)。'; return; }
+  if (pw.length !== 24) { $('msg').textContent = '4桁の番号を入れてください。'; return; }
   $('make').disabled = true;
   $('msg').textContent = '暗号化しています…';
   try {

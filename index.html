@@ -25,9 +25,9 @@ img{display:block;width:100%;height:auto;border-radius:8px;margin-bottom:12px}
 <body>
 <main>
 <form id="form">
-<h1>パスワードを入れてください</h1>
-<label for="pw">パスワード</label>
-<input id="pw" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+<h1>4桁の番号を入れてください</h1>
+<label for="pw">番号</label>
+<input id="pw" type="text" inputmode="numeric" maxlength="4" autocomplete="off" required>
 <button id="open">画像を見る</button>
 </form>
 <p id="msg" role="status"></p>
@@ -40,6 +40,11 @@ img{display:block;width:100%;height:auto;border-radius:8px;margin-bottom:12px}
 const $ = id => document.getElementById(id);
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const normalize = s => s.normalize('NFKC').replace(/[\s\-‐‑–—ーｰ−]/g, '').toLowerCase();
+
+const linkKey = () => { const m = /^#k=([a-z0-9-]+)$/.exec(location.hash), k = m ? normalize(m[1]) : ''; return k.length === 20 ? k : ''; };
+const pin = () => { const p = $('pw').value.normalize('NFKC').trim(); return /^[0-9]{4}$/.test(p) ? p : ''; };
+window.onhashchange = () => location.reload();
+if (!linkKey()) { $('form').hidden = true; $('msg').textContent = '送られてきた専用リンクから開いてください。'; }
 
 async function decrypt(buf, password) {
   const b = new Uint8Array(buf);
@@ -66,13 +71,14 @@ async function save(file, url) {
 
 $('form').onsubmit = async e => {
   e.preventDefault();
+  if (!pin()) { $('msg').textContent = '数字4桁で入れてください。'; return; }
   $('open').disabled = true;
   $('msg').textContent = '開いています…';
   try {
     const r = await fetch('data.enc?t=' + Date.now(), {cache: 'no-store'});
     if (r.status === 404) { $('msg').textContent = 'いまは画像がありません。'; return; }
     if (!r.ok) throw new Error('network');
-    const files = await decrypt(await r.arrayBuffer(), $('pw').value);
+    const files = await decrypt(await r.arrayBuffer(), linkKey() + pin());
     $('help').textContent = isIOS
       ? '「保存する」を押し、出てきた画面で「画像を保存」を選ぶと、写真アプリに入ります。'
       : '「保存する」を押すと、「ダウンロード」フォルダに入ります。';
@@ -89,7 +95,7 @@ $('form').onsubmit = async e => {
     $('view').hidden = false;
   } catch (err) {
     $('msg').textContent = err.name === 'OperationError'
-      ? 'パスワードが違います。もう一度確認してください。'
+      ? '番号が違うか、リンクが古いようです。もう一度確認してください。'
       : '読み込めませんでした。少し待ってから、もう一度試してください。';
   } finally { $('open').disabled = false; }
 };
