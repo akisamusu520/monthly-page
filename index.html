@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>ページ</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:17px/1.7 system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;background:#f4f5f3;color:#1d2622}
+main{max-width:560px;margin:0 auto;padding:32px 20px}
+h1{font-size:22px;margin:0 0 16px}
+label{display:block;font-weight:600}
+input{width:100%;font:18px ui-monospace,monospace;padding:14px;margin:8px 0 12px;border:1px solid #7c8983;border-radius:8px;background:#fff;color:#1d2622}
+button{width:100%;min-height:52px;font:600 17px system-ui,sans-serif;border:0;border-radius:8px;background:#1f5c46;color:#fff}
+button:disabled{opacity:.6}
+#msg{min-height:1.7em;margin:12px 0}
+figure{margin:0 0 32px}
+img{display:block;width:100%;height:auto;border-radius:8px;margin-bottom:12px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<form id="form">
+<h1>パスワードを入れてください</h1>
+<label for="pw">パスワード</label>
+<input id="pw" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+<button id="open">画像を見る</button>
+</form>
+<p id="msg" role="status"></p>
+<section id="view" hidden>
+<p id="help"></p>
+<div id="list"></div>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const normalize = s => s.normalize('NFKC').replace(/[\s\-‐‑–—ーｰ−]/g, '').toLowerCase();
+
+async function decrypt(buf, password) {
+  const b = new Uint8Array(buf);
+  if (new TextDecoder().decode(b.slice(0, 4)) !== 'ENC1') throw new Error('format');
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(normalize(password)), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({name: 'PBKDF2', hash: 'SHA-256', salt: b.slice(4, 20), iterations: 1000000}, base, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
+  const plain = new Uint8Array(await crypto.subtle.decrypt({name: 'AES-GCM', iv: b.slice(20, 32)}, key, b.slice(32)));
+  const n = new DataView(plain.buffer).getUint32(0);
+  const meta = JSON.parse(new TextDecoder().decode(plain.slice(4, 4 + n)));
+  let at = 4 + n;
+  return meta.map(m => { const f = new File([plain.slice(at, at + m.size)], m.name, {type: m.type}); at += m.size; return f; });
+}
+
+async function save(file, url) {
+  if (isIOS && navigator.canShare && navigator.canShare({files: [file]})) {
+    try { await navigator.share({files: [file]}); }
+    catch (e) { if (e.name !== 'AbortError') $('msg').textContent = '画像を長押しして保存してください。'; }
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = url; a.download = file.name;
+  document.body.append(a); a.click(); a.remove();
+}
+
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  $('open').disabled = true;
+  $('msg').textContent = '開いています…';
+  try {
+    const r = await fetch('data.enc?t=' + Date.now(), {cache: 'no-store'});
+    if (r.status === 404) { $('msg').textContent = 'いまは画像がありません。'; return; }
+    if (!r.ok) throw new Error('network');
+    const files = await decrypt(await r.arrayBuffer(), $('pw').value);
+    $('help').textContent = isIOS
+      ? '「保存する」を押し、出てきた画面で「画像を保存」を選ぶと、写真アプリに入ります。'
+      : '「保存する」を押すと、「ダウンロード」フォルダに入ります。';
+    files.forEach((f, i) => {
+      const url = URL.createObjectURL(f), fig = document.createElement('figure');
+      const img = document.createElement('img'), btn = document.createElement('button');
+      img.src = url; img.alt = '画像 ' + (i + 1);
+      btn.textContent = '保存する'; btn.onclick = () => save(f, url);
+      fig.append(img, btn); $('list').append(fig);
+    });
+    $('pw').value = '';
+    $('msg').textContent = '';
+    $('form').hidden = true;
+    $('view').hidden = false;
+  } catch (err) {
+    $('msg').textContent = err.name === 'OperationError'
+      ? 'パスワードが違います。もう一度確認してください。'
+      : '読み込めませんでした。少し待ってから、もう一度試してください。';
+  } finally { $('open').disabled = false; }
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>画像の暗号化(自分用)</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.7 system-ui,-apple-system,"Hiragino Sans","Yu Gothic UI",sans-serif;background:#f4f5f3;color:#1d2622}
+main{max-width:640px;margin:0 auto;padding:32px 20px}
+h1{font-size:24px;margin:0 0 4px}
+h2{font-size:18px;margin:32px 0 8px}
+input[type=text]{width:100%;font:18px ui-monospace,Consolas,monospace;padding:12px;margin:4px 0 8px;border:1px solid #7c8983;border-radius:8px;background:#fff;color:#1d2622}
+button{min-height:44px;padding:8px 18px;font:600 16px system-ui,sans-serif;border:1px solid #1f5c46;border-radius:8px;background:#fff;color:#1f5c46;cursor:pointer}
+#make{background:#1f5c46;color:#fff}
+button:disabled{opacity:.6}
+#msg{white-space:pre-line;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<h1>画像の暗号化(自分用)</h1>
+<p>処理はこの端末の中だけで行います。画像はどこにも送信されません。</p>
+<h2>1. 画像を選ぶ(複数可)</h2>
+<input id="files" type="file" accept="image/*" multiple aria-label="画像">
+<h2>2. パスワード</h2>
+<input id="pw" type="text" autocomplete="off" spellcheck="false" aria-label="パスワード">
+<button id="gen" type="button">新しく作る</button>
+<p>毎月、同じパスワードを貼り付けてください。「新しく作る」は最初の1回と、パスワードを変えるときだけ使います。ハイフンは入れても入れなくても開けます。</p>
+<h2>3. 暗号化する</h2>
+<button id="make" type="button">data.enc を作る</button>
+<p id="msg" role="status"></p>
+</main>
+<script>
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let shrunk = false, redrawn = false;
+const $ = id => document.getElementById(id);
+const normalize = s => s.normalize('NFKC').replace(/[\s\-‐‑–—ーｰ−]/g, '').toLowerCase();
+
+function newPassword() {
+  const abc = 'abcdefghjkmnpqrstuvwxyz23456789', out = [];
+  while (out.length < 20) {
+    const v = crypto.getRandomValues(new Uint8Array(1))[0];
+    if (v < 248) out.push(abc[v % 31]);
+  }
+  return out.join('').match(/.{4}/g).join('-');
+}
+$('gen').onclick = () => { $('pw').value = newPassword(); };
+
+const ascii = (b, at, n) => String.fromCharCode(...b.subarray(at, at + n));
+
+// EXIFから画像の向きだけを読む
+function orientation(b, at, end) {
+  if (ascii(b, at, 6) !== 'Exif\0\0') return 0;
+  const t = at + 6, v = new DataView(b.buffer, b.byteOffset + t, end - t), le = v.getUint16(0) === 0x4949;
+  const ifd = v.getUint32(4, le), n = v.getUint16(ifd, le);
+  for (let k = 0; k < n; k++) {
+    const e = ifd + 2 + k * 12;
+    if (v.getUint16(e, le) === 0x0112) return v.getUint16(e + 8, le);
+  }
+  return 0;
+}
+
+// JPEG: 画像データはそのまま写し、メタデータの区画だけを捨てる
+function stripJpeg(b) {
+  const out = [];
+  let p = 2, ori = 0;
+  while (p < b.length) {
+    if (b[p] !== 0xFF) throw new Error('jpeg');
+    while (b[p + 1] === 0xFF) p++;
+    const m = b[p + 1];
+    if (m === 0xD9) {
+      const head = [new Uint8Array([0xFF, 0xD8])];
+      if (ori > 1 && ori <= 8) head.push(new Uint8Array([0xFF, 0xE1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4D, 0x4D, 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, ori, 0, 0, 0, 0, 0, 0]));
+      return [...head, ...out, new Uint8Array([0xFF, 0xD9])];
+    }
+    const end = p + 2 + (b[p + 2] << 8 | b[p + 3]);
+    if (!(end > p + 3 && end <= b.length)) throw new Error('jpeg');
+    if (m === 0xE1) { try { ori = ori || orientation(b, p + 4, end); } catch {} }
+    const icc = m === 0xE2 && ascii(b, p + 4, 11) === 'ICC_PROFILE';
+    if (!((m >= 0xE0 && m <= 0xEF) || m === 0xFE) || m === 0xE0 && ascii(b, p + 4, 4) === 'JFIF' || m === 0xEE || icc) out.push(b.subarray(p, end));
+    p = end;
+    if (m === 0xDA) {
+      const from = p;
+      while (p < b.length && !(b[p] === 0xFF && b[p + 1] !== 0 && b[p + 1] !== 0xFF && !(b[p + 1] >= 0xD0 && b[p + 1] <= 0xD7))) p++;
+      out.push(b.subarray(from, p));
+    }
+  }
+  throw new Error('jpeg');
+}
+
+// PNG: 表示に必要な区画だけを残す
+function stripPng(b) {
+  const keep = ['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'cICP', 'sBIT', 'pHYs'];
+  const out = [b.subarray(0, 8)], v = new DataView(b.buffer, b.byteOffset, b.length);
+  for (let p = 8; p < b.length;) {
+    const end = p + 12 + v.getUint32(p), type = ascii(b, p + 4, 4);
+    if (end > b.length) break;
+    if (keep.includes(type)) out.push(b.subarray(p, end));
+    if (type === 'IEND') return out;
+    p = end;
+  }
+  throw new Error('png');
+}
+
+// JPEGとPNGは画質そのまま。それ以外の形式だけ描き直す
+async function clean(file, i) {
+  const b = new Uint8Array(await file.arrayBuffer());
+  const kind = b[0] === 0xFF && b[1] === 0xD8 ? 'jpg' : ascii(b, 1, 3) === 'PNG' ? 'png' : '';
+  if (kind) {
+    try {
+      const type = kind === 'jpg' ? 'image/jpeg' : 'image/png';
+      const blob = new Blob(kind === 'jpg' ? stripJpeg(b) : stripPng(b), {type});
+      (await createImageBitmap(blob)).close();
+      return {name: `image-${i + 1}.${kind}`, type, data: new Uint8Array(await blob.arrayBuffer())};
+    } catch { throw new Error(`「${file.name}」を処理できません。ファイルが壊れている可能性があります。`); }
+  }
+  redrawn = true;
+  let bmp;
+  try { bmp = await createImageBitmap(file); }
+  catch { throw new Error(`「${file.name}」を読めません。JPEGかPNGに変換してから選んでください。`); }
+  const c = document.createElement('canvas');
+  // iPhoneは大きすぎるcanvasを描けず真っ白になるため、約1600万画素までに縮小する
+  const scale = isIOS ? Math.min(1, Math.sqrt(16000000 / (bmp.width * bmp.height))) : 1;
+  if (scale < 1) shrunk = true;
+  c.width = Math.floor(bmp.width * scale); c.height = Math.floor(bmp.height * scale);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  const png = file.type === 'image/png';
+  const blob = await new Promise(r => c.toBlob(r, png ? 'image/png' : 'image/jpeg', 0.95));
+  if (!blob) throw new Error(`「${file.name}」は大きすぎて処理できません。`);
+  return {name: `image-${i + 1}.${png ? 'png' : 'jpg'}`, type: blob.type, data: new Uint8Array(await blob.arrayBuffer())};
+}
+
+async function encrypt(items, password) {
+  const head = new TextEncoder().encode(JSON.stringify(items.map(x => ({name: x.name, type: x.type, size: x.data.length}))));
+  const len = new Uint8Array(4);
+  new DataView(len.buffer).setUint32(0, head.length);
+  const plain = await new Blob([len, head, ...items.map(x => x.data)]).arrayBuffer();
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(normalize(password)), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 1000000}, base, {name: 'AES-GCM', length: 256}, false, ['encrypt']);
+  const enc = await crypto.subtle.encrypt({name: 'AES-GCM', iv}, key, plain);
+  return new Blob([new TextEncoder().encode('ENC1'), salt, iv, enc], {type: 'application/octet-stream'});
+}
+
+$('make').onclick = async () => {
+  const files = [...$('files').files], pw = $('pw').value;
+  if (!files.length) { $('msg').textContent = '画像を選んでください。'; return; }
+  if (normalize(pw).length < 20) { $('msg').textContent = 'パスワードを入れてください(20文字以上)。'; return; }
+  $('make').disabled = true;
+  $('msg').textContent = '暗号化しています…';
+  try {
+    shrunk = redrawn = false;
+    const items = [];
+    for (let i = 0; i < files.length; i++) items.push(await clean(files[i], i));
+    const blob = await encrypt(items, pw);
+    if (blob.size > 24 * 1024 * 1024) throw new Error('合計が大きすぎます(GitHubの画面から送れるのは25MBまで)。枚数を減らしてください。');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'data.enc';
+    document.body.append(a); a.click(); a.remove();
+    $('msg').textContent = 'できました。data.enc をGitHubに上げてください。\n'
+      + (isIOS ? '保存先は「ファイル」アプリの「ダウンロード」です。名前が data 2.enc などになっていたら、古い方を消して data.enc に直してください。'
+               : '保存先は「ダウンロード」フォルダです。名前が data (1).enc などになっていたら、data.enc に直してください。')
+      + (redrawn ? '\n注意: JPEG・PNG以外の形式なので変換しました。画質が少し変わっています。' : '\n画質は元のままです。')
+      + (shrunk ? '\n大きい画像は約1600万画素に縮小しました。' : '');
+  } catch (e) { $('msg').textContent = e.message; }
+  finally { $('make').disabled = false; }
+};
+</script>
+</body>
+</html>
